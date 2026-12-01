@@ -1263,14 +1263,62 @@ def ler_precos_mensais():
         return pd.DataFrame(columns=PM_HEADERS)
 
 def pu_renda_fim_mes(df_hist, ultimo_dia):
-    """PU de venda (manhã) do Renda+ 2050 no último dia útil até ultimo_dia, ou None"""
+    """PU de venda (manhã) do Renda+ 2050 no último dia útil até ultimo_dia, ou None.
+    o Tesouro Transparente publica com atraso: se a série ainda não chegou ao último dia útil
+    do mês (e não tem nada depois dele), o fechamento ainda não saiu → None, para não gravar
+    o preço de alguns dias antes como se fosse o do fim do mês"""
     if df_hist is None or df_hist.empty or 'pu' not in df_hist.columns:
         return None
-    h = df_hist.dropna(subset=['pu'])
-    h = h[h['data_dt'] <= pd.Timestamp(ultimo_dia)]
-    if h.empty or (pd.Timestamp(ultimo_dia) - h['data_dt'].iloc[-1]).days > 10:
+    h = df_hist.dropna(subset=['pu']).sort_values('data_dt')
+    if h.empty:
+        return None
+    fim = pd.Timestamp(ultimo_dia)
+    ult_util = pd.offsets.BMonthEnd().rollforward(fim.replace(day=1))
+    if h['data_dt'].iloc[-1] < ult_util:
+        return None
+    h = h[h['data_dt'] <= fim]
+    if h.empty or (fim - h['data_dt'].iloc[-1]).days > 10:
         return None
     return float(h['pu'].iloc[-1])
+
+def _ano_mes_norm(v):
+    """'2024-1', '2026-11' ou data ('2026-11-01 00:00:00') → 'AAAA-MM'"""
+    t = pd.to_datetime(str(v).strip()[:10], errors='coerce', format='mixed')
+    return t.strftime('%Y-%m') if pd.notna(t) else str(v).strip()
+
+def corrigir_renda_mensal(df_pm, df_hist, meses=3):
+    """regrava o fechamento do Renda+ dos últimos meses fechados quando difere do PU do último
+    dia útil (ex.: mês gravado antes de o Tesouro publicar o fim do mês). devolve df_pm corrigido"""
+    if df_pm is None or df_pm.empty or df_hist is None or df_hist.empty:
+        return df_pm
+    hoje = pd.Timestamp(_hoje_data())
+    alvo = [(hoje.replace(day=1) - pd.DateOffset(months=i)) for i in range(1, meses + 1)]
+    chaves = df_pm['ano_mes'].map(_ano_mes_norm)
+    upd = []
+    for ini in alvo:
+        fim = ini + pd.offsets.MonthEnd(0)
+        pu = pu_renda_fim_mes(df_hist, fim.date())
+        if not pu:
+            continue
+        sel = (chaves == ini.strftime('%Y-%m')) & (df_pm['ativo'] == 'Renda+ 2050')
+        for i in df_pm.index[sel]:
+            atual = pd.to_numeric(df_pm.at[i, 'preco_fechamento'], errors='coerce')
+            if pd.isna(atual) or abs(float(atual) - pu) > 0.005:
+                upd.append((i, pu))
+    if not upd:
+        return df_pm
+    try:
+        svc = get_sheets_service()
+        svc.values().batchUpdate(spreadsheetId=SHEET_ID, body={
+            "valueInputOption": "USER_ENTERED",
+            "data": [{"range": f"{SHEET_PM_TAB}!C{int(i) + 2}",
+                      "values": [[str(round(pu, 4)).replace('.', ',')]]} for i, pu in upd]}).execute()
+        df_pm = df_pm.copy()
+        for i, pu in upd:
+            df_pm.at[i, 'preco_fechamento'] = round(pu, 4)
+    except Exception as e:
+        st.warning(f"erro ao corrigir preço mensal do Renda+: {e}")
+    return df_pm
 
 
 
@@ -2346,7 +2394,10 @@ def popular_precos_mensais(df_lanc, df_pm_existente):
                             v = float(btc_brl.iloc[-1])
                             if v > 1000: preco = v
                     except: pass
-            elif ativo == 'Renda+ 2050' and pu_renda_fim_mes(_hist_renda_pm, ultimo_dia):
+            elif ativo == 'Renda+ 2050' and _hist_renda_pm is not None and not _hist_renda_pm.empty \
+                    and pd.Timestamp(ultimo_dia) >= _hist_renda_pm['data_dt'].min():
+                # PU de mercado do último dia útil; se ainda não foi publicado, não grava nada
+                # agora (tenta de novo no próximo carregamento) em vez de gravar o custo
                 preco = pu_renda_fim_mes(_hist_renda_pm, ultimo_dia)
             elif ativo in TESOURO:
                 comp = df_lanc[(df_lanc['ativo'] == ativo) & (df_lanc['tipo'] == 'compra')]
@@ -2364,6 +2415,8 @@ def popular_precos_mensais(df_lanc, df_pm_existente):
 
             if preco and preco > 0:
                 novos.append([mes, ativo, round(preco, 4)])
+
+    df_pm_existente = corrigir_renda_mensal(df_pm_existente, _hist_renda_pm)
 
     if novos:
         salvar_precos_mensais(novos)
