@@ -4298,23 +4298,23 @@ def _pagina_mes():
     _, limite, _ = ler_cartao_mensal()
     df_m = df_f[df_f["data"].dt.strftime("%Y-%m") == k] if not df_f.empty else df_f
 
-    # ── faturas: mesmos painéis do Controle de Fatura. até o dia 9, a do mês anterior (fechada)
-    # aparece em cima da aberta; do dia 10 em diante, só a aberta ─────────────
+    # ── faturas: mesmos painéis do Controle de Fatura. a aberta em cima; até o dia 9, a do mês
+    # anterior (fechada) aparece logo abaixo; do dia 10 em diante, só a aberta ────
     with col_fat:
         if erro_f:
             st.warning(f"Controle de Fatura indisponível ({erro_f})")
         else:
             lim = float(limite or 0.0)
+            st.markdown(f"<p class='cfg-sec'>fatura de {mes_ext} · aberta</p>", unsafe_allow_html=True)
+            fx_render_cards_limite(df_m, lim)
             if hoje.day < 10:
                 _ant = hoje.replace(day=1) - pd.DateOffset(months=1)
                 df_ant = (df_f[df_f["data"].dt.strftime("%Y-%m") == _ant.strftime("%Y-%m")]
                           if not df_f.empty else df_f)
+                st.markdown("<div style='height:0.6rem'></div>", unsafe_allow_html=True)
                 st.markdown(f"<p class='cfg-sec'>fatura de {MESES_EXT[_ant.month - 1]} · fechada</p>",
                             unsafe_allow_html=True)
                 fx_render_cards_limite(df_ant, lim, fechada=True)
-                st.markdown("<div style='height:0.6rem'></div>", unsafe_allow_html=True)
-            st.markdown(f"<p class='cfg-sec'>fatura de {mes_ext} · aberta</p>", unsafe_allow_html=True)
-            fx_render_cards_limite(df_m, lim)
         st.markdown("<div style='height:0.6rem'></div>", unsafe_allow_html=True)
         render_fies(carregar_dados_pj()[0], "mes_fies_box")
 
