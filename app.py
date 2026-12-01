@@ -3882,6 +3882,39 @@ def investido_por_mes():
     v = (pd.to_numeric(df_l["total"], errors="coerce").fillna(0) * sinal)
     return v.groupby(d.dt.strftime("%Y-%m")).sum().round(2).to_dict()
 
+def dividendos_por_mes():
+    """{'2026-11': dividendos recebidos} — histórico gravado (dividendos_mensais) + mês em curso ao vivo"""
+    _divs = {}
+    try:
+        _dm = ler_dividendos_mensais()
+        _divs = {str(r["ano_mes"]): float(r["valor_mes"] or 0) for _, r in _dm.iterrows()}
+    except Exception:
+        pass
+    _hoje = hoje_br()
+    _k = _hoje.strftime("%Y-%m")
+    if _k not in _divs:
+        try:
+            _df_l = st.session_state.get("_df_lanc_raw_cached")
+            if _df_l is None:
+                _df_l = ler_lancamentos()
+            _dv, _ = calcular_dividendos_mes(_df_l.to_dict(orient="records"), _hoje.month, _hoje.year)
+            _divs[_k] = float(_dv or 0.0)
+        except Exception:
+            pass
+    return _divs
+
+def pf_entradas_saidas(c, pix_out, investido, divs, r_cart="fatura do cartão", r_pix="PIX"):
+    """PF de um mês de caixa: entradas e saídas (cada grupo do maior para o menor) e o saldo do mês.
+    mesma conta para a aba fluxo e para a previsão do aporte (página mês)"""
+    ent = sorted([("pró-labore líquido", c["pl_liq"]), ("lucros distribuídos", c["lucros"]),
+                  ("reembolsos", c["reembolso"]), (f"entradas {r_pix}", c["pix_in"]),
+                  ("dividendos recebidos", divs)],
+                 key=lambda x: -x[1])
+    sai = sorted([("FIES", c["fies"]), (r_cart, c["cartao"]),
+                  (f"saídas {r_pix}", pix_out), ("total investido", investido)],
+                 key=lambda x: -x[1])
+    return ent, sai, sum(v for _, v in ent) - sum(v for _, v in sai)
+
 def fluxo_caixa_ano(_par, _hist_pj, _fat_salvo, _reemb_extra, _ano):
     """meses de caixa de um ano: composição PJ → PF de cada mês (mesma conta da página cashflow).
     usada pelo cashflow e pela página mês."""
@@ -4002,36 +4035,14 @@ def _pagina_pj():
                 ("pj-tot", "lucros distribuídos", _neg(c["lucros"])),
                 ("pj-esp", "", ""),
                 ("pj-sec", "PF", "")]
-        ent = sorted([("pró-labore líquido", c["pl_liq"]), ("lucros distribuídos", c["lucros"]),
-                      ("reembolsos", c["reembolso"]), (f"entradas {r_pix}", c["pix_in"]),
-                      ("dividendos recebidos", divs)],
-                     key=lambda x: -x[1])
-        sai = sorted([("FIES", c["fies"]), (r_cart, c["cartao"]),
-                      (f"saídas {r_pix}", pix_out), ("total investido", investido)],
-                     key=lambda x: -x[1])
+        ent, sai, saldo = pf_entradas_saidas(c, pix_out, investido, divs, r_cart, r_pix)
         lin += [("", f"(+) {r}", _neg(v)) for r, v in ent]
         lin += [("", f"(−) {r}", _neg(v)) for r, v in sai]
-        lin.append(("pj-tot", r_saldo, _neg(sum(v for _, v in ent) - sum(v for _, v in sai))))
+        lin.append(("pj-tot", r_saldo, _neg(saldo)))
         return "<table class='pj-tab'>" + "".join(
             f"<tr class='{cl}'><td>{x}</td><td>{y}</td></tr>" for cl, x, y in lin) + "</table>"
 
-    # dividendos recebidos por mês: histórico gravado (dividendos_mensais) + mês em curso ao vivo
-    _divs_mes = {}
-    try:
-        _dm = ler_dividendos_mensais()
-        _divs_mes = {str(r["ano_mes"]): float(r["valor_mes"] or 0) for _, r in _dm.iterrows()}
-    except Exception:
-        pass
-    _k_hoje = _hoje_pj.strftime("%Y-%m")
-    if _k_hoje not in _divs_mes:
-        try:
-            _df_l = st.session_state.get("_df_lanc_raw_cached")
-            if _df_l is None:
-                _df_l = ler_lancamentos()
-            _dv, _ = calcular_dividendos_mes(_df_l.to_dict(orient="records"), _hoje_pj.month, _hoje_pj.year)
-            _divs_mes[_k_hoje] = float(_dv or 0.0)
-        except Exception:
-            pass
+    _divs_mes = dividendos_por_mes()
     _inv_mes = investido_por_mes()
 
     def _dados_ano(ano):
@@ -4199,10 +4210,7 @@ def _pagina_mes():
 
     df_f, cats, erro_f = ler_fatura_detalhe()
     _, limite, _ = ler_cartao_mensal()
-    _pk = pix_mensal().get(k, {})
-    pix_k, pix_in_k = float(_pk.get("saida", 0.0)), float(_pk.get("entrada", 0.0))
     df_m = df_f[df_f["data"].dt.strftime("%Y-%m") == k] if not df_f.empty else df_f
-    gasto = float(df_m["valor"].sum()) if not df_m.empty else 0.0
 
     # ── faturas: mesmos painéis do Controle de Fatura. até o dia 9, a do mês anterior (fechada)
     # aparece em cima da aberta; do dia 10 em diante, só a aberta ─────────────
@@ -4224,9 +4232,12 @@ def _pagina_mes():
         st.markdown("<div style='height:0.6rem'></div>", unsafe_allow_html=True)
         render_fies(carregar_dados_pj()[0], "mes_fies_box")
 
-    # ── aporte do mês: receita do mês − FIES − fatura aberta − PIX + proventos dos FIIs ──
+    # ── aporte do próximo mês: saldo do mês dele no fluxo + proventos do mês em curso ──
     with col_ap:
-        st.markdown(f"<p class='cfg-sec'>previsão do aporte de {MESES_EXT[hoje.month % 12]}</p>",
+        # mês do aporte = próximo mês de caixa; a sobra é o "saldo do mês" dele na aba fluxo
+        k_ap = (hoje.replace(day=1) + pd.DateOffset(months=1)).strftime("%Y-%m")
+        m_ap = int(k_ap[5:]) - 1
+        st.markdown(f"<p class='cfg-sec'>previsão do aporte de {MESES_EXT[m_ap]}</p>",
                     unsafe_allow_html=True)
         _par, _hist_pj, _fat_salvo, _reemb_extra = carregar_dados_pj()
         with st.container(border=True, key="mes_ap_box"):
@@ -4234,10 +4245,10 @@ def _pagina_mes():
                 st.info("configure os parâmetros em configurações › fluxo para calcular a sobra do mês.")
                 sobra = None
             else:
-                fx = fluxo_caixa_ano(_par, _hist_pj, _fat_salvo, _reemb_extra, hoje.year)
-                c = fx["calc"][k]
-                # a fatura considerada é a do próprio mês (aberta), não a do mês anterior
-                sobra = c["saldo_pf"] - gasto + pix_in_k
+                fx = fluxo_caixa_ano(_par, _hist_pj, _fat_salvo, _reemb_extra, int(k_ap[:4]))
+                _, _, sobra = pf_entradas_saidas(
+                    fx["calc"][k_ap], float(fx["pix"].get(k_ap, {}).get("saida", 0.0)),
+                    investido_por_mes().get(k_ap, 0.0), dividendos_por_mes().get(k_ap, 0.0))
             # proventos do mês em curso (data-com no mês, até hoje) — reinvestidos no próximo aporte
             try:
                 prov, _ = calcular_dividendos_mes(_df_lanc_raw.to_dict(orient="records"), hoje.month, hoje.year)
@@ -4246,7 +4257,7 @@ def _pagina_mes():
                 prov = 0.0
             aporte = max(sobra or 0.0, 0.0) + prov
             c1, c2, c3 = st.container(key="row_mes_ap").columns(3)
-            card_html(c1, "sobra do mês", "—" if sobra is None else
+            card_html(c1, f"saldo de {MESES3[m_ap]}", "—" if sobra is None else
                       (formatar_brl(sobra) if sobra >= 0 else f"({formatar_brl(abs(sobra))})"),
                       None if sobra is None or sobra >= 0 else "neg")
             card_html(c2, f"proventos · {MESES3[hoje.month - 1]} até hoje", formatar_brl(prov))
