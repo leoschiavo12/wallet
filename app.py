@@ -1524,14 +1524,13 @@ SHEET_RENDA_TAB = "renda_mais_taxas"
 # metas de longo prazo (chave → valor), editáveis em configurações
 SHEET_METAS_TAB = "metas"
 METAS_HEADERS   = ["chave", "valor", "descricao"]
-METAS_PADRAO    = {"renda_2050_titulos_dez2045": (450.0, "títulos de Renda+ 2050 a acumular até dez/2045"),
-                   "sim_peso_desvio": (40.0, "simulador: peso do desvio do alvo (%)"),
+METAS_PADRAO    = {"sim_peso_desvio": (40.0, "simulador: peso do desvio do alvo (%)"),
                    "sim_peso_preco":  (45.0, "simulador: peso do preço baixo — distância da máxima de 12m ÷ volatilidade (%)"),
                    "sim_peso_pm":     (15.0, "simulador: peso do desconto sobre o preço médio (%)")}
 SIM_TETO_APORTE = 0.60      # nenhum ativo leva mais que isso do aporte (exceto para voltar ao mínimo)
 
 def _num_br(s):
-    """'450' · '450,5' · '1.200' · '1.200,50' · 450.0 → float"""
+    """'123' · '123,5' · '1.200' · '1.200,50' · 123.0 → float"""
     import re
     if isinstance(s, (int, float)):
         return float(s)
@@ -1856,7 +1855,7 @@ def par_vigente(par, hist, ano_mes):
 SHEET_PF_CARTAO_TAB = "pf_cartao"
 
 def ler_pf_cartao():
-    """{'2026-03': 5840.12, ...}"""
+    """{'2026-03': 1234.56, ...}"""
     out = {}
     try:
         rows = _ler_valores(f"{SHEET_PF_CARTAO_TAB}!A:B").get("values", [])
@@ -1919,13 +1918,9 @@ def resumo_notas(notas):
     return fat, reemb
 
 def fat_do_mes(a, fat_salvo, par, hist):
-    """notas do mês (recebidas no seguinte); sem nota: mês passado = 0, atual/futuro = base vigente"""
+    """notas do mês (recebidas no seguinte); mês sem nota lançada = 0 (sem previsão pela base)"""
     v = fat_salvo.get(a, {}).get("fat")
-    if v is not None:
-        return float(v)
-    if a >= hoje_br().strftime("%Y-%m"):
-        return float(par_vigente(par, hist, a)["faturamento_minimo"])
-    return 0.0
+    return float(v) if v is not None else 0.0
 
 
 def calcular_pj_mes(fat, par, ano_mes, cartao=0.0, base_das=None, reemb_extra=0.0, pix=0.0, pix_in=0.0):
@@ -1940,6 +1935,15 @@ def calcular_pj_mes(fat, par, ano_mes, cartao=0.0, base_das=None, reemb_extra=0.
     saldo PF = receita PF − FIES (débito em conta)
     """
     mes    = int(str(ano_mes)[5:7])
+    if fat <= 0 and (base_das or 0) <= 0:
+        # mês sem nota: a PJ não recebe nada → sem custos, pró-labore, lucros nem reembolso base
+        # (só entram reembolsos lançados de fato)
+        reemb = float(reemb_extra or 0.0)
+        return {"faturamento": 0.0, "prev": 0.0, "das": 0.0, "contador": 0.0, "taxa": 0.0,
+                "pro_labore": 0.0, "inss": 0.0, "pl_liq": 0.0, "lucros": 0.0, "fies": 0.0,
+                "lucros_liq": 0.0, "reembolso": reemb, "receita_pf": reemb, "saldo_pf": reemb,
+                "cartao": cartao, "pix": pix, "pix_in": pix_in,
+                "sobra": reemb - cartao - pix + pix_in}
     prev   = par["faturamento_minimo"] * par["prev_pct"] / 100
     das    = (fat if base_das is None else base_das) * par["das_pct"] / 100
     inss   = par["pro_labore"] * par["inss_pct"] / 100
@@ -3611,7 +3615,7 @@ if _pagina == "simulador":
     if "_aporte_do_mes" in st.session_state:          # veio de "distribuir" na página mês
         st.session_state["sim_aporte"] = st.session_state.pop("_aporte_do_mes")
     st.session_state.setdefault("sim_aporte", "")
-    _val_aporte_str = col_v1.text_input("$ disponível", placeholder="ex: 1800,00", key="sim_aporte")
+    _val_aporte_str = col_v1.text_input("$ disponível", key="sim_aporte")
 
     def _pv(s):
         try: return float(str(s).replace('R$','').replace('.','').replace(',','.').strip())
@@ -4501,7 +4505,8 @@ if _pagina == "configurações":
           _md(m0, "cfg-ativo-quebra", "títulos de Renda+ 2050 até dez/45")
           _meta_str = m1.text_input(
               "meta Renda+", label_visibility="collapsed",
-              value=fmt_num(st.session_state["_metas"].get("renda_2050_titulos_dez2045", 450), 2),
+              value=(fmt_num(st.session_state["_metas"]["renda_2050_titulos_dez2045"], 2)
+                     if st.session_state["_metas"].get("renda_2050_titulos_dez2045") else ""),
               key="meta_renda_2045_input")
           _salvar_meta = m2.button("salvar", key="btn_salvar_meta", type="primary")
       if _salvar_meta:
@@ -4513,7 +4518,7 @@ if _pagina == "configurações":
               st.success("meta salva.")
               st.rerun(scope="app")
           except ValueError:
-              st.error("valor inválido — use um número, ex.: 450")
+              st.error("valor inválido — use um número maior que zero.")
 
       # pesos da nota do simulador
       _md(st, "cfg-sec", "simulador")
