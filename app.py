@@ -1282,9 +1282,42 @@ def pu_renda_fim_mes(df_hist, ultimo_dia):
     return float(h['pu'].iloc[-1])
 
 def _ano_mes_norm(v):
-    """'2024-1', '2026-11' ou data ('2026-11-01 00:00:00') → 'AAAA-MM'"""
-    t = pd.to_datetime(str(v).strip()[:10], errors='coerce', format='mixed')
-    return t.strftime('%Y-%m') if pd.notna(t) else str(v).strip()
+    """'2024-1', '2026-11', '2026-11-01 00:00:00', '01/11/2026' ou '11/2026' → 'AAAA-MM'"""
+    import re
+    t = str(v).strip().lstrip("'")
+    m = re.match(r"^(\d{4})-(\d{1,2})(?:\D|$)", t)
+    if m:
+        return f"{m.group(1)}-{int(m.group(2)):02d}"
+    m = re.match(r"^\d{1,2}/(\d{1,2})/(\d{4})", t) or re.match(r"^(\d{1,2})/(\d{4})$", t)
+    if m:
+        return f"{m.group(2)}-{int(m.group(1)):02d}"
+    return t
+
+def limpar_precos_mensais(df_pm):
+    """normaliza ano_mes ('2024-1' → '2024-01', datas → texto 'AAAA-MM') e remove linhas repetidas
+    (mesmo mês e ativo, fica a primeira). só regrava a aba se houver algo a corrigir.
+    grava por cima e depois apaga as linhas que sobraram no fim — sem apagar a aba antes."""
+    if df_pm is None or df_pm.empty:
+        return df_pm
+    df = df_pm.copy()
+    bruto = df['ano_mes'].astype(str).str.strip()
+    df['ano_mes'] = bruto.map(_ano_mes_norm)
+    df = df[df['ativo'].astype(str).str.strip() != ''].dropna(subset=['preco_fechamento'])
+    df = df.drop_duplicates(subset=['ano_mes', 'ativo'], keep='first')
+    if len(df) == len(df_pm) and (bruto == df_pm['ano_mes'].map(_ano_mes_norm)).all():
+        return df_pm
+    df = df.sort_values('ano_mes', kind='stable').reset_index(drop=True)
+    try:
+        svc = get_sheets_service()
+        vals = [PM_HEADERS] + [["'" + r.ano_mes, r.ativo, str(round(float(r.preco_fechamento), 4)).replace('.', ',')]
+                               for r in df.itertuples()]
+        svc.values().update(spreadsheetId=SHEET_ID, range=f"{SHEET_PM_TAB}!A1",
+                            valueInputOption="USER_ENTERED", body={"values": vals}).execute()
+        svc.values().clear(spreadsheetId=SHEET_ID, range=f"{SHEET_PM_TAB}!A{len(vals) + 1}:C").execute()
+        return df
+    except Exception as e:
+        st.warning(f"erro ao limpar preços mensais: {e}")
+        return df_pm
 
 def corrigir_renda_mensal(df_pm, df_hist, meses=3):
     """regrava o fechamento do Renda+ dos últimos meses fechados quando difere do PU do último
@@ -1333,7 +1366,7 @@ def salvar_precos_mensais(rows_list):
                 spreadsheetId=SHEET_ID, range=f"{SHEET_PM_TAB}!A1",
                 valueInputOption="RAW", body={"values": [PM_HEADERS]}
             ).execute()
-        fmt_rows = [[r[0], r[1], str(r[2]).replace('.', ',')] for r in rows_list]
+        fmt_rows = [["'" + _ano_mes_norm(r[0]), r[1], str(r[2]).replace('.', ',')] for r in rows_list]
         svc.values().append(
             spreadsheetId=SHEET_ID, range=f"{SHEET_PM_TAB}!A:C",
             valueInputOption="USER_ENTERED", body={"values": fmt_rows}
@@ -2660,7 +2693,7 @@ if _pagina not in ("fluxo", "mês"):
     if "_df_pm" not in st.session_state:
         try:
             with st.spinner("atualizando histórico de preços..."):
-                _df_pm_lido = ler_precos_mensais()
+                _df_pm_lido = limpar_precos_mensais(ler_precos_mensais())
                 _antes = len(_df_pm_lido)
                 _df_pm_lido = popular_precos_mensais(_df_lanc_raw, _df_pm_lido)
                 st.session_state["_df_pm"] = _df_pm_lido
